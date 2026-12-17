@@ -15,10 +15,11 @@ def make_video(format_name, options=None):
         else:
             stream = output.add_stream("h264", rate=25, options={"preset": "ultrafast", "tune": "zerolatency"})
             audio_codec = "aac"
-        stream.width = stream.height = 32
-        stream.pix_fmt = "yuv420p"
+        video_context = stream.codec_context
+        video_context.width = video_context.height = 32
+        video_context.pix_fmt = "yuv420p"
         audio = output.add_stream(audio_codec, rate=48000)
-        audio.layout = "mono"
+        audio.codec_context.layout = "mono"
         for _ in range(3):
             frame = av.VideoFrame(32, 32, "yuv420p")
             for plane in frame.planes:
@@ -41,11 +42,12 @@ def make_track(kind, *, fragmented=False, offset=0):
     with av.open(data, mode="w", format="mp4", options=options) as output:
         if kind == "video":
             stream = output.add_stream("h264", rate=25, options={"preset": "ultrafast", "tune": "zerolatency"})
-            stream.width = stream.height = 32
-            stream.pix_fmt = "yuv420p"
+            video_context = stream.codec_context
+            video_context.width = video_context.height = 32
+            video_context.pix_fmt = "yuv420p"
         else:
             stream = output.add_stream("aac", rate=48000)
-            stream.layout = "mono"
+            stream.codec_context.layout = "mono"
         for i in range(10):
             if kind == "video":
                 frame = av.VideoFrame(32, 32, "yuv420p")

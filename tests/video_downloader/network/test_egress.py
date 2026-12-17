@@ -10,10 +10,13 @@ from skyte_tools.video_downloader import DownloadError
 from skyte_tools.video_downloader.network.egress import HttpsProxy, proxy_environment
 
 from http_fixture import resolved_ipv4
+from tls_fixture import LOOPBACK_FIXTURE_HOST
 
 
 class ProxyTests(unittest.TestCase):
     def setUp(self):
+        # Isolate test connections from resets seen on the primary Windows loopback address.
+        self.enterContext(patch("skyte_tools.crawler.egress._LOOPBACK_HOST", LOOPBACK_FIXTURE_HOST))
         self.upstreams = Queue()
         self.dialed = []
         resolve = patch("socket.getaddrinfo", return_value=[resolved_ipv4("93.184.216.34", 443)])
@@ -79,7 +82,18 @@ class ProxyTests(unittest.TestCase):
             request = self._request(proxy).replace(b"\r\n\r\n", b"\r\nX-Fill: " + b"x" * 8192 + b"\r\n\r\n")
             client.sendall(request)
             self.assertTrue(self._reply(client).startswith(b"HTTP/1.1 400"))
-            self.assertEqual(client.recv(1), b"")
+            self._assert_disconnected(client)
+            self.resolve.assert_not_called()
+            self.assertEqual(self.dialed, [])
+
+    def test_authentication_rejection_delivers_challenge_before_closing(self):
+        with self._proxy() as proxy, self._client(proxy) as client:
+            request = b"CONNECT video.example:443 HTTP/1.1\r\n\r\n"
+            client.sendall(request + b"x" * 8192)
+            reply = self._reply(client)
+            self.assertTrue(reply.startswith(b"HTTP/1.1 407 Proxy Authentication Required\r\n"))
+            self.assertIn(b'Proxy-Authenticate: Basic realm="Skyte Tools"\r\n', reply)
+            self._assert_disconnected(client)
             self.resolve.assert_not_called()
             self.assertEqual(self.dialed, [])
 
@@ -119,12 +133,19 @@ class ProxyTests(unittest.TestCase):
             upstream = self.upstreams.get(timeout=2)
             other = self.upstreams.get(timeout=2)
             upstream.sendall(b"too many bytes")
-            self.assertEqual(first.recv(1), b"")
+            self._assert_disconnected(first)
             with self.assertRaisesRegex(DownloadError, "transfer limit"):
                 proxy.check_budget()
             proxy.close()
-            self.assertEqual(second.recv(1), b"")
-            self.assertEqual(other.recv(1), b"")
+            self._assert_disconnected(second)
+            self._assert_disconnected(other)
+
+    def _assert_disconnected(self, connection):
+        try:
+            self.assertEqual(connection.recv(1), b"")
+        except ConnectionResetError:
+            # An aborted tunnel can terminate with a TCP reset on Windows.
+            pass
 
     def test_removes_inherited_proxy_and_bypass_settings(self):
         self.assertEqual(proxy_environment({"HTTP_PROXY": "value", "no_proxy": "*", "PATH": "fixture"}), {
@@ -158,13 +179,13 @@ class ProxyTests(unittest.TestCase):
 
     @staticmethod
     def _reply(client):
-        response = b""
-        while not response.endswith(b"\r\n\r\n"):
-            chunk = client.recv(1)
+        response = bytearray()
+        while b"\r\n\r\n" not in response:
+            chunk = client.recv(4096)
             if not chunk:
                 break
-            response += chunk
-        return response
+            response.extend(chunk)
+        return bytes(response)
 
     @staticmethod
     def _read(sock, size):

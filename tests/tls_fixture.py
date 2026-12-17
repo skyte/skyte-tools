@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
 from shutil import which
 import socket
@@ -16,6 +17,8 @@ from http_fixture import resolved_ipv4
 
 PUBLIC_IP = "93.184.216.34"
 HOSTS = {"video.fixture", "media.fixture"}
+_SOCKET_TIMEOUT = 5
+LOOPBACK_FIXTURE_HOST = "127.0.0.2" if os.name == "nt" else "127.0.0.1"
 
 
 @contextmanager
@@ -42,9 +45,27 @@ def tls_fixture(handler):
         def log_message(self, *_):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        context = _test_tls()
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+    class FixtureServer(ThreadingHTTPServer):
+        def process_request_thread(self, request, client_address):
+            # Keep speculative TLS connections from blocking the accept loop.
+            request.settimeout(_SOCKET_TIMEOUT)
+            try:
+                tls = context.wrap_socket(request, server_side=True)
+            except OSError:
+                request.close()
+                return
+            super().process_request_thread(tls, client_address)
+
+        def shutdown_request(self, request):
+            # Give the peer time to read the response before closing TCP.
+            request.settimeout(_SOCKET_TIMEOUT)
+            try:
+                request.unwrap().close()
+            except OSError:
+                request.close()
+
+    context = _test_tls()
+    with FixtureServer((LOOPBACK_FIXTURE_HOST, 0), Handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

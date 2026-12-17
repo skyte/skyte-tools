@@ -13,6 +13,7 @@ from time import monotonic
 from .public_http import CrawlError, DestinationBlocked, connect_public, https_tunnel_host, remaining
 
 _HEADER_BYTES = 8192
+_LOOPBACK_HOST = "127.0.0.1"
 _CONNECTIONS = 12
 _IDLE_SECONDS = 8.0
 _REJECTION_DRAIN_SECONDS = 0.25
@@ -55,10 +56,10 @@ class HttpsProxy:
         try:
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self._listener = listener
-            listener.bind(("127.0.0.1", 0))
+            listener.bind((_LOOPBACK_HOST, 0))
             listener.listen(_CONNECTIONS)
             listener.settimeout(0.2)
-            self._port = listener.getsockname()[1]
+            self._address = listener.getsockname()
             self._thread = Thread(target=self._accept, name="https-proxy", daemon=True)
             self._thread.start()
         except (OSError, RuntimeError):
@@ -71,19 +72,21 @@ class HttpsProxy:
 
     @property
     def address(self) -> tuple[str, int]:
-        return "127.0.0.1", self._port
+        return self._address
 
     @property
     def url(self) -> str:
-        return f"http://{self._username}:{self._password}@127.0.0.1:{self._port}"
+        host, port = self.address
+        return f"http://{self._username}:{self._password}@{host}:{port}"
 
     @property
     def authorization(self) -> str:
         return self._authorization.decode("ascii")
 
     def browser_settings(self) -> dict[str, str]:
+        host, port = self.address
         return {
-            "server": f"http://127.0.0.1:{self._port}",
+            "server": f"http://{host}:{port}",
             "username": self._username,
             "password": self._password,
             "bypass": "<-loopback>",
@@ -157,9 +160,9 @@ class HttpsProxy:
             request, tail = self._read_header(client, start_by)
             method, authority, headers = _parse_connect(request)
             if not compare_digest(headers.get(b"proxy-authorization", b""), self._authorization):
-                client.sendall(
-                    b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="Skyte Tools"'
-                    b"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                _response(
+                    client, b"407 Proxy Authentication Required",
+                    headers=b'Proxy-Authenticate: Basic realm="Skyte Tools"\r\n',
                 )
                 return
             if method != b"CONNECT":
@@ -191,7 +194,7 @@ class HttpsProxy:
                 pass
         finally:
             for connection in connections:
-                _close(connection)
+                connection.close()
             with self._lock:
                 self._workers.pop(current_thread(), None)
 
@@ -261,9 +264,9 @@ def _parse_connect(request: bytes) -> tuple[bytes, bytes, dict[bytes, bytes]]:
     return method, authority, headers
 
 
-def _response(client: socket.socket, status: bytes) -> None:
+def _response(client: socket.socket, status: bytes, *, headers: bytes = b"") -> None:
     try:
-        client.sendall(b"HTTP/1.1 " + status + b"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+        client.sendall(b"HTTP/1.1 " + status + b"\r\n" + headers + b"Connection: close\r\nContent-Length: 0\r\n\r\n")
         # On Windows, shutting down both directions with unread data can reset the connection.
         client.shutdown(socket.SHUT_WR)
         deadline = monotonic() + _REJECTION_DRAIN_SECONDS

@@ -53,7 +53,8 @@ jobs:
         if: runner.os == 'Windows'
         env:
           PLAYWRIGHT_BROWSERS_PATH: '0'
-        run: python -m playwright install chromium --only-shell
+        # Crawler tests use Chromium, while the downloader bundle uses the headless shell.
+        run: python -m playwright install chromium
       - name: Install Linux GUI dependencies
         if: runner.os == 'Linux'
         run: |

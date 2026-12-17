@@ -94,7 +94,8 @@ class _RequiredProxy(ProxyHandler):
         request.remove_header("Ytdl-socks-proxy")
         # urllib's normal handler consults the process and system bypass lists.
         request.add_unredirected_header("Proxy-Authorization", self._proxy.authorization)
-        request.set_proxy(f"127.0.0.1:{self._proxy.address[1]}", "http")
+        host, port = self._proxy.address
+        request.set_proxy(f"{host}:{port}", "http")
 
 
 class _HttpsRedirect(RedirectHandler):

@@ -222,8 +222,9 @@ def check_local_import(executable: Path, directory: Path, env: dict[str, str]) -
     source = directory.resolve() / "Browser fixture ü.mp4"
     with av.open(source, "w") as video:
         stream = video.add_stream("mpeg4", rate=24)
-        stream.width = stream.height = 16
-        stream.pix_fmt = "yuv420p"
+        video_context = stream.codec_context
+        video_context.width = video_context.height = 16
+        video_context.pix_fmt = "yuv420p"
         frame = av.VideoFrame(16, 16, "yuv420p")
         for plane in frame.planes:
             plane.update(bytes(plane.buffer_size))

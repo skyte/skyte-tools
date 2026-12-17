@@ -22,7 +22,7 @@ from skyte_tools.video_downloader.media.transfer import Transfer
 from yt_dlp.extractor.common import InfoExtractor
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
-from tls_fixture import mapped_network, tls_fixture
+from tls_fixture import LOOPBACK_FIXTURE_HOST, mapped_network, tls_fixture
 from ...media_fixture import make_track, make_video
 
 PAGE = "https://video.fixture/watch"
@@ -322,5 +322,6 @@ class ExtractorTests(unittest.TestCase):
         self.addCleanup(stack.close)
         address = stack.enter_context(tls_fixture(handler))
         stack.enter_context(mapped_network(address))
+        stack.enter_context(patch("skyte_tools.crawler.egress._LOOPBACK_HOST", LOOPBACK_FIXTURE_HOST))
         self.deadline = monotonic() + 35
         return stack
