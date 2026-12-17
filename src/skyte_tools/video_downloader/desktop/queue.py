@@ -8,8 +8,8 @@ from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from ..engine.local_import import LocalImport
 from ..job_policy import DOWNLOAD_IDLE_SECONDS
+from ..local_file import LocalImport
 from .desktop_job import DesktopJob, JobResult, PauseState
 
 

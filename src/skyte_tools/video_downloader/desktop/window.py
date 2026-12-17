@@ -35,9 +35,9 @@ from PySide6.QtWidgets import (
 from skyte_tools.crawler.public_http import MAX_URL_LENGTH
 
 from .. import DownloadError
-from ..engine.local_import import LocalImport
 from ..filename import filename_error, safe_filename_stem
 from ..job_policy import INSPECT_SECONDS, MAX_RATE, MB_BYTES, MIN_RATE, WINDOWS_BROWSER
+from ..local_file import LocalImport
 from .appearance import ProgressDelegate, style_window, update_style
 from .browser_handoff import BrowserHandoff
 from .desktop_job import DesktopJob, JobResult, PauseState
@@ -801,9 +801,9 @@ class DownloaderWindow(QWidget):
     def _job_finished(self, result: JobResult) -> None:
         job, self._job = self._job, None
         message = result.message
-        if self._closing or self._inspection_stale:
+        if self._inspection_stale and not self._closing:
             message = ""
-        elif result.inspection is not None:
+        elif result.inspection is not None and not self._closing:
             try:
                 status = self._show_inspection(result.inspection, job)
             except (KeyError, TypeError, ValueError):

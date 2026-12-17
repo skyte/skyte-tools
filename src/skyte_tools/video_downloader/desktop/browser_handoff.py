@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from .. import DownloadError
-from ..engine.local_import import LocalImport
+from ..local_file import LocalImport
 from .native_messaging import (
     FRAME_HEADER, IO_SECONDS, MAX_FRAME_BYTES, decode_offer, encode_frame, frame_length, pipe_name,
 )

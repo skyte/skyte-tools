@@ -13,7 +13,7 @@ from PySide6.QtCore import QCoreApplication
 from PySide6.QtNetwork import QLocalSocket
 
 from .. import DownloadError
-from ..engine.local_import import LocalImport
+from ..local_file import LocalImport
 
 
 HOST_NAME = "tools.skyte.video_downloader"

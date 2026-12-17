@@ -26,6 +26,10 @@ When a submitted HTTPS page requires Cloudflare verification, click **Open in br
 
 An import takes a download slot and validates a staged copy before saving it. The original file stays in place. The network speed limit applies to Skyte network downloads. Browser downloads and local file copying use their own speed.
 
+On Windows x64, the [optional Chrome and Edge extension](../../browser_extension/README.md) can hand off a download you select in the browser. After opening the challenged page, click **Pair browser extension** and copy the pairing code. In the extension, select a site-provided download. Skyte offers the file when the browser finishes it. Review the file name and destination in Skyte and click **Add to downloads**.
+
+The extension asks for download access when you choose a file. It sends the selected completed file's local path through the current-user native host. The pairing allows one offer and expires after one hour. Browser credentials and page URLs stay in the browser.
+
 Video downloads use the available disk space and destination filesystem capacity. The desktop stops a download after 30 minutes without progress. The downloader accepts up to 8,192 HLS segments. It fetches pages and media through the public HTTP transport with HTTPS certificate and hostname verification disabled. The [HTTPS verification decision](../adr/0001-desktop-https-verification.md) records the compatibility requirement and the risk of substituted page or media content. The downloader publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
 
 The desktop tool remembers the default download folder and the **Limit total download speed** setting. Uncheck it to remove the shared cap during active downloads. The rate is remembered for when you turn the limit back on. The current session lists queued and completed downloads. **Max parallel downloads** accepts 1–4 and defaults to 1. Inspection can run alongside downloading. **Open folder** opens the selected completed download’s destination directory. **Clear finished** removes finished rows and retains saved files. It displays the media name and size when discoverable, suggests a filesystem-safe name, and shows progress and estimated time remaining based on bytes or HLS segments. HLS sizes derived from playlist bitrate are estimates.
@@ -40,8 +44,8 @@ Run `python -m unittest discover -s tests` for the local fixtures. The desktop a
 
 | Owner | Responsibility |
 | --- | --- |
-| `video_downloader.__main__` | Start the desktop window or dispatch a worker command. |
-| `video_downloader.desktop` | Compose the Qt window, schedule the FIFO, and supervise each worker through publication and cleanup. |
+| `video_downloader.__main__` | Start the desktop window, worker, or Windows native messaging host. |
+| `video_downloader.desktop` | Compose the Qt window, receive paired browser offers, and supervise queued jobs through publication and cleanup. |
 | `video_downloader.engine` | Run worker commands, discover and refresh selected sources, and route downloads. |
 | `video_downloader.media` | Transfer, validate, and assemble local media. |
 | `video_downloader.network` | Apply downloader HTTP policy and map errors from the shared HTTPS proxy. |
@@ -80,6 +84,8 @@ python -m playwright install chromium --only-shell
 
 On each target, run `python scripts/package_video_downloader.py`. The artifact and its build inventory and notices archive are written to `dist/`.
 
+On Windows, run `node --test browser_extension/tests/handoff.test.mjs` to test the optional extension and `python scripts/package_browser_handoff.py` to build its ZIP in `dist/`.
+
 | Target | Artifact | Launch |
 | --- | --- | --- |
 | Windows x64 | `skyte-video-downloader-windows-x64.exe` | Run the executable. Chromium discovery is bundled. |
@@ -88,7 +94,7 @@ On each target, run `python scripts/package_video_downloader.py`. The artifact a
 
 Static and yt-dlp discovery are available on all build targets. The Windows executable uses its packaged Playwright driver and Chromium. FFmpeg libraries are included via PyAV. The Linux package needs the system libraries used by [Qt's xcb plugin](https://doc.qt.io/qt-6/linux-requirements.html). Use the Ubuntu package list in the workflow for CI setup. Install `libpython3.12` and `binutils` when building with Ubuntu's system Python.
 
-Run `python scripts/smoke_video_downloader.py --artifact dist/<native-artifact>` with its inventory and notices beside it. On Linux, prefix the command with `xvfb-run -a`. The smoke checks inventory hashes, loads the native Qt plugin, and exchanges worker messages through QProcess. Clean-desktop validation also covers inspect, save, HLS, cancellation and staging cleanup. Windows acceptance includes concurrent transfers under the shared limit and Chromium discovery with an empty browser cache.
+Run `python scripts/smoke_video_downloader.py --artifact dist/<native-artifact>` with its inventory and notices beside it. On Linux, prefix the command with `xvfb-run -a`. The smoke checks inventory hashes, the native Qt plugin, worker messages, and a local MP4 import. On Windows it also verifies the native host's framed exchange over a same-user pipe. Clean-desktop validation includes inspect, save, HLS, cancellation and staging cleanup. Windows acceptance also covers the shared transfer limit, Chromium discovery, and the optional extension with separate Chrome and Edge profiles.
 
 Internal QA uploads are available only from a manual run on `main` in a private repository after an authorized maintainer sets the `VIDEO_DOWNLOADER_ARTIFACT_UPLOADS` repository variable to `true`. Artifacts expire after seven days. [GitHub artifact access](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
 

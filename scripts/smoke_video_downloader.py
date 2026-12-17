@@ -216,6 +216,78 @@ def check_worker(executable: Path, directory: Path, env: dict[str, str]) -> None
     print("Both worker requests returned the expected JSON through QProcess.")
 
 
+def check_local_import(executable: Path, directory: Path, env: dict[str, str]) -> Path:
+    import av
+
+    source = directory.resolve() / "Browser fixture ü.mp4"
+    with av.open(source, "w") as video:
+        stream = video.add_stream("mpeg4", rate=24)
+        stream.width = stream.height = 16
+        stream.pix_fmt = "yuv420p"
+        frame = av.VideoFrame(16, 16, "yuv420p")
+        for plane in frame.planes:
+            plane.update(bytes(plane.buffer_size))
+        video.mux(stream.encode(frame))
+        video.mux(stream.encode(None))
+    expected = source.read_bytes()
+    stage = directory / "media"
+    command = {"action": "import", "path": str(source), "stage": str(stage), "extension": ".mp4"}
+    result = subprocess.run(
+        [str(executable), "--worker"], cwd=directory, env=env, input=json.dumps(command).encode() + b"\n",
+        capture_output=True, check=True, timeout=STARTUP_SECONDS,
+    )
+    require(json.loads(result.stdout) == {"downloaded": True}, "The frozen worker rejected the local video.")
+    require(stage.read_bytes() == expected and source.read_bytes() == expected, "The local copy changed the video.")
+    print("The frozen worker copied and validated the local MP4.")
+    return source
+
+
+def check_native_host(executable: Path, directory: Path, env: dict[str, str], video: Path) -> None:
+    from PySide6.QtCore import QCoreApplication, QProcess, QProcessEnvironment
+
+    from skyte_tools.video_downloader.desktop.browser_handoff import BrowserHandoff
+    from skyte_tools.video_downloader.desktop.native_messaging import encode_frame
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    offers = []
+
+    def offer(source, size):
+        offers.append((source.path, size))
+        return True
+
+    handoff = BrowserHandoff(offer, app)
+    require(handoff.start(), "Could not start the native host smoke pipe.")
+    host = QProcess(app)
+    host.setWorkingDirectory(str(directory))
+    host_environment = QProcessEnvironment()
+    for name, value in env.items():
+        host_environment.insert(name, value)
+    host.setProcessEnvironment(host_environment)
+    message = encode_frame({"version": 1, "code": handoff.code, "path": str(video)})
+    host.start(str(executable), ["chrome-extension://" + "a" * 32 + "/", "--parent-window=0"])
+    deadline = monotonic() + STARTUP_SECONDS
+    try:
+        require(host.waitForStarted(STARTUP_SECONDS * 1000), host.errorString())
+        require(host.write(message) == len(message), "Could not write the native host frame.")
+        host.closeWriteChannel()
+        while host.state() != QProcess.ProcessState.NotRunning and monotonic() < deadline:
+            app.processEvents()
+            host.waitForFinished(25)
+        require(host.state() == QProcess.ProcessState.NotRunning, "The frozen native host timed out.")
+        require(host.exitCode() == 0 and not bytes(host.readAllStandardError()), "The frozen native host failed.")
+        require(bytes(host.readAllStandardOutput()) == encode_frame({"status": "received"}),
+                "The frozen native host returned an unexpected frame.")
+        require(offers == [(video, video.stat().st_size)] and handoff.code is None,
+                "The native host did not deliver exactly one offer.")
+    finally:
+        handoff.close()
+        if host.state() != QProcess.ProcessState.NotRunning:
+            kill_windows_tree(host.processId())
+            host.kill()
+            require(host.waitForFinished(10_000), "Could not reap the frozen native host.")
+    print("The frozen Windows native host delivered one framed offer to the local pipe.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", type=Path, required=True)
@@ -231,6 +303,9 @@ def main() -> None:
         env = environment(directory, target)
         check_gui(executable, target, directory, env)
         check_worker(executable, directory, env)
+        video = check_local_import(executable, directory, env)
+        if target is WINDOWS:
+            check_native_host(executable, directory, env, video)
     finally:
         deadline = monotonic() + 5
         while True:

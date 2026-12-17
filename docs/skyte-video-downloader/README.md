@@ -9,6 +9,7 @@ Find and save videos from public web pages.
 - Save MP4, WebM, and supported on-demand HLS streams.
 - Run up to four queued downloads in parallel with a shared speed limit.
 - Find sources through static discovery and yt-dlp. Windows x64 also offers Chromium-based discovery.
+- Continue a challenged download in your browser and import the finished video.
 
 ## Downloads
 
@@ -21,6 +22,8 @@ Open a published release and choose the file for your platform under **Assets**.
 | Windows x64 | `skyte-video-downloader-windows-x64.exe` |
 | macOS 15 arm64 | `skyte-video-downloader-macos-arm64.zip` |
 | Ubuntu 24.04 x64 | `skyte-video-downloader-linux-x64.tar.gz` |
+
+On Windows x64, the optional `skyte-browser-handoff-windows-x64.zip` adds download handoff from Chrome or Edge. See the [extension setup](../../browser_extension/README.md).
 
 If a release does not provide a binary for your platform, see [Build from source](#build-from-source).
 

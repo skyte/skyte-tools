@@ -8,7 +8,10 @@ on:
       - 'pyproject.toml'
       - 'LICENSE'
       - 'packaging/**'
+      - 'browser_extension/**'
+      - 'scripts/package_browser_handoff.py'
       - 'scripts/package_video_downloader.py'
+      - 'scripts/register_browser_handoff.ps1'
       - 'scripts/smoke_video_downloader.py'
       - 'src/**'
       - 'tests/**'
@@ -63,6 +66,12 @@ jobs:
         run: python -W error -m unittest discover -s tests
       - name: Build native artifact
         run: python scripts/package_video_downloader.py
+      - name: Test and package the browser handoff
+        if: runner.os == 'Windows'
+        run: |
+          node --test browser_extension/tests/handoff.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/package_browser_handoff.py
       - name: Smoke test Windows or macOS artifact
         if: runner.os != 'Linux'
         run: python scripts/smoke_video_downloader.py --artifact "dist/${{ matrix.file }}"
@@ -80,6 +89,7 @@ jobs:
             dist/${{ matrix.file }}
             dist/${{ matrix.file }}.build.json
             dist/${{ matrix.file }}.notices.zip
+            ${{ runner.os == 'Windows' && 'dist/skyte-browser-handoff-windows-x64.zip' || '' }}
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

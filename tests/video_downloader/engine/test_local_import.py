@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from skyte_tools.video_downloader import DownloadError
-from skyte_tools.video_downloader.engine.local_import import LocalImport, import_video
+from skyte_tools.video_downloader.engine.local_import import import_video
+from skyte_tools.video_downloader.local_file import LocalImport
 from skyte_tools.video_downloader.media.transfer import Transfer
 
 from ..media_fixture import make_video
@@ -97,11 +98,19 @@ class LocalImportTests(unittest.TestCase):
                 LocalImport.from_path(path)
         source = self.folder / "video.mp4"
         source.write_bytes(make_video("mp4"))
-        link = self.folder / "link.mp4"
-        try:
+        if os.name == "nt":
+            junction = self.folder / "linked-directory"
+            subprocess.run(
+                ["powershell.exe", "-NoProfile", "-Command",
+                 "New-Item -ItemType Junction -Path $env:SKYTE_TEST_LINK -Target $env:SKYTE_TEST_TARGET | Out-Null"],
+                env={**os.environ, "SKYTE_TEST_LINK": str(junction), "SKYTE_TEST_TARGET": str(self.folder)},
+                check=True, capture_output=True, timeout=10,
+            )
+            self.addCleanup(junction.rmdir)
+            link = junction / source.name
+        else:
+            link = self.folder / "link.mp4"
             link.symlink_to(source)
-        except OSError:
-            self.skipTest("Could not create a symlink with this user account")
         result, _ = self._run_worker(link, ".mp4")
         self.assertIn("Links and reparse points", result["error"])
         self.assertFalse(self.stage.exists())

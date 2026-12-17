@@ -11,8 +11,9 @@ from skyte_tools.crawler import CrawlError
 
 from .. import DownloadError
 from ..job_policy import INSPECT_SECONDS
+from ..local_file import LocalImport
 from .discovery import inspect_sources
-from .local_import import LocalImport, import_video
+from .local_import import import_video
 from .save import save_source
 from .source import Source, validate_url
 from ..media.transfer import Transfer
