@@ -4,11 +4,27 @@ import socket
 import ssl
 
 from skyte_tools.crawler import CrawlError, DestinationBlocked, MediaCandidate, read_page
+from skyte_tools.crawler.public_http import HttpStatusError
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 
 
 class CrawlerTests(unittest.TestCase):
+    def test_retains_exact_challenge_marker_on_http_errors(self):
+        for headers, expected in (({"cf-mitigated": "challenge"}, True), ({}, False),
+                                  ({"cf-mitigated": "Challenge"}, False)):
+            with (
+                self.subTest(headers=headers),
+                patch("socket.getaddrinfo", return_value=[resolved_ipv4("93.184.216.34")]),
+                patch("socket.create_connection", return_value=FixtureSocket(
+                    response_bytes(headers, status="403 Forbidden"),
+                )),
+                self.assertRaises(HttpStatusError) as error,
+            ):
+                read_page("http://fixture.example/")
+            self.assertEqual(error.exception.status, 403)
+            self.assertIs(error.exception.browser_challenge, expected)
+
     def test_reads_page_and_uses_checked_ip_with_original_host(self):
         body = (
             b"<title>Fixture &amp; text</title><p>Visible content</p><script>hidden</script>"

@@ -41,7 +41,8 @@ class HttpStatusError(CrawlError):
     """A public server rejected the resource request."""
 
     def __init__(self, status: int, message: str, *, mitigation: str | None = None):
-        if mitigation == "challenge":
+        self.browser_challenge = mitigation == "challenge"
+        if self.browser_challenge:
             message = f"The site requires Cloudflare browser verification (HTTP {status})."
         super().__init__(message)
         self.status = status

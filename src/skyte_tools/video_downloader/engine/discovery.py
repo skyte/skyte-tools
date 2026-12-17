@@ -28,7 +28,12 @@ def inspect_sources(url: str, deadline: float, *, browser: bool = False) -> dict
     failure = None
     title = ""
     try:
-        page, candidates, player_error = _read_candidates(url, work_deadline)
+        try:
+            page, candidates, player_error = _read_candidates(url, work_deadline)
+        except HttpStatusError as error:
+            if error.status == 403 and error.browser_challenge:
+                return {**_result([], False, error), "browser_verification_required": True}
+            raise
         fallback_url = page.url
         title = page.title
         discovered = bool(candidates)

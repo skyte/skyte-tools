@@ -97,6 +97,73 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_challenged_page_opens_by_keyboard_and_public_link_uses_normal_inspection(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QInputDialog
+
+        page = "https://page.example/check?clip=1"
+        link = "http://page.example/clip.mp4"
+        challenged = ("403 Forbidden", {"cf-mitigated": "challenge"})
+        with TemporaryDirectory() as directory:
+            self._configure_worker(Path(directory), {
+                "/check?clip=1": ("text/html", b"<a href='https://untrusted.example/'>Continue</a>"),
+                "/clip.mp4": ("video/mp4", make_video("mp4")),
+            }, responses={"/check?clip=1": challenged})
+            with patch.object(QDesktopServices, "openUrl", side_effect=[False, True]) as open_url:
+                self._inspect_page(page, has_media=False)
+                self.assertTrue(self.window._open_browser.isVisible())
+                self.assertFalse(self.window._use_public_link.isVisible())
+                self.assertEqual(self.window._status.textFormat(), Qt.TextFormat.PlainText)
+                open_url.assert_not_called()
+                self.window._open_browser.setFocus()
+                self.assertTrue(self.window._open_browser.hasFocus())
+                QTest.keyClick(self.window._open_browser, Qt.Key.Key_Space)
+                self.assertEqual(self.window._status.text(), "Could not open the default browser.")
+                self.assertFalse(self.window._use_public_link.isVisible())
+                QTest.keyClick(self.window._open_browser, Qt.Key.Key_Space)
+                self.assertEqual([call.args[0].toString() for call in open_url.call_args_list], [page, page])
+                with patch.object(QInputDialog, "getText", side_effect=[("", False), (link, True)]):
+                    self.window._use_public_link.click()
+                    self.assertIsNone(self.window._job)
+                    self.window._use_public_link.click()
+                    self.assertEqual(self.window._job.command["url"], link)
+                    self._wait_until_idle()
+                self.assertEqual(self.window._media.count(), 1)
+                self.assertFalse(self.window._open_browser.isVisible())
+                self.assertFalse(self.window._use_public_link.isVisible())
+
+    def test_browser_action_ignores_stale_and_ineligible_inspections(self):
+        from PySide6.QtGui import QDesktopServices
+
+        page = "https://page.example/challenge"
+        with TemporaryDirectory() as directory, patch.object(QDesktopServices, "openUrl") as open_url:
+            self._configure_worker(Path(directory), {
+                "/challenge": ("text/html", b""), "/forbidden": ("text/html", b""), "/empty": ("text/html", b""),
+            }, responses={
+                "/challenge": ("403 Forbidden", {"cf-mitigated": "challenge"}),
+                "/forbidden": ("403 Forbidden", {}),
+            })
+            for url in (
+                "https://page.example/forbidden", "http://page.example/challenge",
+                "https://user:pass@page.example/challenge", "http://page.example/empty",
+            ):
+                with self.subTest(url=url):
+                    self._inspect_page(url, has_media=False)
+                    self.assertFalse(self.window._open_browser.isVisible())
+            self._inspect_page(page, has_media=False)
+            self.window._url.setText("https://other.example/")
+            self.window._open_challenged_page()
+            self.assertFalse(self.window._open_browser.isVisible())
+            self.window._url.setText(page)
+            self.window._inspect.click()
+            self.window._url.setText("https://other.example/")
+            self.window._url.setText(page)
+            self._wait_until_idle()
+            self.assertFalse(self.window._open_browser.isVisible())
+            open_url.assert_not_called()
+
     def test_find_and_save_video_through_desktop_worker(self):
         video = make_video("mp4")
         with TemporaryDirectory() as directory:
@@ -770,11 +837,11 @@ print('{"downloaded": true}', flush=True)
             row = self.window._table.rowCount() - 1
         return self.window._table.item(row, 1).text()
 
-    def _inspect_page(self, url):
+    def _inspect_page(self, url, *, has_media=True):
         self.window._url.setText(url)
         self.window._inspect.click()
         self._wait_for(lambda: self.window._job is None, "inspection to settle")
-        self.assertGreater(self.window._media.count(), 0, self.window._status.text())
+        self.assertEqual(self.window._media.count() > 0, has_media, self.window._status.text())
 
     def _enqueue(self, destination):
         self.assertEqual(self.window._extension.text(), destination.suffix)
@@ -951,7 +1018,7 @@ print('{"downloaded": true}', flush=True)
             self.assertEqual(output.read_bytes(), body)
             self.assertEqual(pending.read_bytes(), body)
 
-    def _configure_worker(self, fixture, routes, *, gates=()):
+    def _configure_worker(self, fixture, routes, *, gates=(), responses=None):
         (fixture / "sitecustomize.py").write_text(
             f"""
 import re
@@ -963,6 +1030,7 @@ from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 
 routes = {routes!r}
 gates = {gates!r}
+responses = {(responses or {})!r}
 folder = Path({str(fixture)!r})
 
 class RoutedSocket(FixtureSocket):
@@ -979,8 +1047,8 @@ class RoutedSocket(FixtureSocket):
             while not (folder / (name + ".release")).exists() and monotonic() < deadline:
                 sleep(0.01)
         kind, body = routes[path]
-        headers = {{"Content-Type": kind}}
-        status = "200 OK"
+        status, extra = responses.get(path, ("200 OK", {{}}))
+        headers = {{"Content-Type": kind, **extra}}
         requested = re.search(br"(?im)^range: bytes=([0-9]+)-([0-9]+)", self.request)
         if requested:
             start, end = map(int, requested.groups())

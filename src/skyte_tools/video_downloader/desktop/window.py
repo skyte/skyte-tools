@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QProgressBar,
@@ -93,6 +94,9 @@ class DownloaderWindow(QWidget):
         self.setObjectName("downloaderWindow")
         self.resize(940, 700)
         self._job: DesktopJob | None = None
+        self._inspection_stale = False
+        self._challenged_url: str | None = None
+        self._browser_opened = False
         self._closing = False
         self._rows: dict[int, DownloadRow] = {}
         self._next_row_id = 0
@@ -109,6 +113,8 @@ class DownloaderWindow(QWidget):
         self._url.setPlaceholderText("https://")
         self._url.setClearButtonEnabled(True)
         self._inspect = QPushButton("Find videos")
+        self._open_browser = QPushButton("Open in &browser")
+        self._use_public_link = QPushButton("Use public download &link")
         self._media = QComboBox()
         self._media.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self._media.setMinimumContentsLength(12)
@@ -195,6 +201,8 @@ class DownloaderWindow(QWidget):
         self._url.textChanged.connect(self._url_changed)
         self._url.returnPressed.connect(self._find_videos)
         self._inspect.clicked.connect(self._find_videos)
+        self._open_browser.clicked.connect(self._open_challenged_page)
+        self._use_public_link.clicked.connect(self._inspect_public_link)
         self._media.currentIndexChanged.connect(self._show_source_details)
         self._filename.returnPressed.connect(self._save_video)
         self._download.clicked.connect(self._save_video)
@@ -211,7 +219,8 @@ class DownloaderWindow(QWidget):
         self._table.itemSelectionChanged.connect(lambda: self._queue_status.hide())
         self._max_parallel.valueChanged.connect(self._set_parallel_limit)
         tab_order = (
-            self._url, self._inspect, self._cancel, self._media, self._filename, self._folder, self._browse,
+            self._url, self._inspect, self._cancel, self._open_browser, self._use_public_link,
+            self._media, self._filename, self._folder, self._browse,
             self._download, self._settings_button, self._appearance, self._speed_limit_enabled, self._speed_limit,
             self._max_parallel, self._table, self._open_folder, self._pause_download, self._cancel_download,
             self._clear_finished,
@@ -304,6 +313,11 @@ class DownloaderWindow(QWidget):
         folder_row.addWidget(self._download)
         layout.addLayout(folder_row)
         layout.addWidget(self._status)
+        self._browser_actions = QHBoxLayout()
+        self._browser_actions.addWidget(self._open_browser)
+        self._browser_actions.addWidget(self._use_public_link)
+        self._browser_actions.addStretch()
+        layout.addLayout(self._browser_actions)
         return card
 
     def _build_downloads_card(self) -> QFrame:
@@ -386,9 +400,50 @@ class DownloaderWindow(QWidget):
         self._folder.setCursorPosition(len(path))
 
     def _url_changed(self) -> None:
+        if self._job is not None:
+            self._inspection_stale = True
+        self._clear_browser_actions()
         self._media.clear()
         self._set_feedback(self._status, "")
         self._set_busy(self._job is not None)
+
+    def _clear_browser_actions(self) -> None:
+        self._challenged_url = None
+        self._browser_opened = False
+        self._open_browser.hide()
+        self._use_public_link.hide()
+
+    @staticmethod
+    def _browser_url(url: str) -> QUrl:
+        parsed = QUrl(url, QUrl.ParsingMode.StrictMode)
+        if (
+            parsed.isValid() and parsed.scheme() == "https" and parsed.host()
+            and "@" not in parsed.authority() and parsed.port() in (-1, 443)
+        ):
+            return parsed
+        return QUrl()
+
+    def _open_challenged_page(self) -> None:
+        if self._closing or self._job is not None or self._challenged_url != self._url.text().strip():
+            return
+        url = self._browser_url(self._challenged_url)
+        if url.isEmpty() or not QDesktopServices.openUrl(url):
+            self._set_feedback(self._status, "Could not open the default browser.", error=True)
+            return
+        self._browser_opened = True
+        self._use_public_link.show()
+        self._set_feedback(self._status, "Complete verification in your browser.")
+
+    def _inspect_public_link(self) -> None:
+        if not self._browser_opened:
+            return
+        url, accepted = QInputDialog.getText(self, "Use public download link", "Public download URL")
+        if accepted and self._browser_opened and (url := url.strip()):
+            if len(url) > MAX_URL_LENGTH:
+                self._set_feedback(self._status, "The public download URL is too long.", error=True)
+                return
+            self._url.setText(url)
+            self._find_videos()
 
     def _show_source_details(self, index: int) -> None:
         candidate = self._media.itemData(index) if index >= 0 else None
@@ -436,6 +491,8 @@ class DownloaderWindow(QWidget):
         url = self._url.text().strip()
         if self._closing or self._job is not None or not url:
             return
+        self._clear_browser_actions()
+        self._inspection_stale = False
         self._media.clear()
         self._start_job({"action": "inspect", "url": url}, INSPECT_SECONDS + 5, "Looking for videos…")
 
@@ -632,7 +689,9 @@ class DownloaderWindow(QWidget):
     def _job_finished(self, result: JobResult) -> None:
         job, self._job = self._job, None
         message = result.message
-        if result.inspection is not None:
+        if self._closing or self._inspection_stale:
+            message = ""
+        elif result.inspection is not None:
             try:
                 status = self._show_inspection(result.inspection, job)
             except (KeyError, TypeError, ValueError):
@@ -645,6 +704,11 @@ class DownloaderWindow(QWidget):
 
     def _show_inspection(self, result: dict, job: DesktopJob) -> str:
         candidates = result["media"]
+        if not candidates and result.get("browser_verification_required") is True:
+            url = job.command["url"]
+            if url == self._url.text().strip() and not self._browser_url(url).isEmpty():
+                self._challenged_url = url
+                self._open_browser.show()
         names = [
             f"Video {index}" if candidate["name"] == "Video" else candidate["name"]
             for index, candidate in enumerate(candidates, start=1)
@@ -679,6 +743,7 @@ class DownloaderWindow(QWidget):
             QTimer.singleShot(0, self, self.close)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._clear_browser_actions()
         if self._job is None and self._queue.counts == (0, 0):
             event.accept()
             return

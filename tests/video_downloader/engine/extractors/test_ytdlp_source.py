@@ -11,7 +11,7 @@ from unittest.mock import patch
 if not (find_spec("yt_dlp") and find_spec("av") and find_spec("m3u8")):
     raise unittest.SkipTest("The video-downloader extra is required")
 
-from skyte_tools.crawler import DestinationBlocked, Page
+from skyte_tools.crawler import DestinationBlocked, MediaCandidate, Page
 from skyte_tools.crawler.public_http import HttpStatusError
 from skyte_tools.video_downloader import DownloadError
 from skyte_tools.video_downloader.network.egress import EngineUnavailable, HttpsProxy
@@ -157,12 +157,43 @@ class ExtractorTests(unittest.TestCase):
             patch("socket.create_connection", return_value=transport),
             patch("ssl.SSLContext") as tls,
             patch.object(HttpsProxy, "__enter__") as fallback,
-            self.assertRaisesRegex(HttpStatusError, "Cloudflare.*HTTP 403") as error,
         ):
             tls.return_value.wrap_socket.return_value = transport
-            inspect_sources(PAGE, monotonic() + 10, browser=True)
-        self.assertEqual(error.exception.status, 403)
+            result = inspect_sources(PAGE, monotonic() + 10, browser=True)
+        self.assertEqual(result, {
+            "media": [],
+            "discovered": False,
+            "fallback_error": "The site requires Cloudflare browser verification (HTTP 403).",
+            "browser_verification_required": True,
+        })
         fallback.assert_not_called()
+
+    def test_only_initial_page_challenge_produces_the_browser_outcome(self):
+        discovery = "skyte_tools.video_downloader.engine.discovery"
+        challenge = HttpStatusError(403, "Denied", mitigation="challenge")
+        page = Page(PAGE, "", "", (MediaCandidate(MEDIA + "/clip.mp4"),))
+        for target, error in (
+            ("read_page", HttpStatusError(403, "Denied")),
+            ("find_player_source", challenge),
+            ("describe_media", challenge),
+        ):
+            with (
+                self.subTest(target=target),
+                patch(discovery + ".read_page", return_value=page) as read,
+                patch(discovery + ".find_player_source", return_value=None) as player,
+                patch(discovery + ".describe_media", return_value=[{"probe_error": DownloadError("Probe failed")}]) as probe,
+                patch.object(HttpsProxy, "__enter__") as fallback,
+            ):
+                if target == "describe_media":
+                    probe.return_value = [{"probe_error": error}]
+                else:
+                    {"read_page": read, "find_player_source": player}[target].side_effect = error
+                with self.assertRaises(HttpStatusError) as raised:
+                    inspect_sources(PAGE, monotonic() + 10)
+                self.assertIs(raised.exception, error)
+                fallback.assert_not_called()
+        with patch(discovery + ".read_page", return_value=Page("http://fixture.test/", "", "", ())):
+            self.assertNotIn("browser_verification_required", inspect_sources("http://fixture.test/", monotonic() + 10))
 
     def test_rendition_above_the_old_limit_remains_selectable(self):
         size = 12 * 1024**3
