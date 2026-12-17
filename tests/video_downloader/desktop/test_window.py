@@ -164,6 +164,93 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             self.assertFalse(self.window._open_browser.isVisible())
             open_url.assert_not_called()
 
+    def test_import_confirmation_uses_filename_queue_and_local_copy(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        with TemporaryDirectory() as directory:
+            fixture = Path(directory).resolve()
+            source = fixture / "browser.WEBM"
+            original = make_video("webm")
+            source.write_bytes(original)
+            output = fixture / "output"
+            output.mkdir()
+            self.window._folder.setText(str(output))
+            self._open_fixture_challenge(fixture)
+            before = self.window._status.text()
+            with patch.object(QFileDialog, "getOpenFileName", side_effect=[("", ""), (str(source), "")]) as dialog:
+                self.window._import_file.click()
+                self.assertEqual(self.window._status.text(), before)
+                self.assertEqual(self.window._table.rowCount(), 0)
+                self.window._import_file.click()
+                self.assertIn("*.mp4 *.webm", dialog.call_args.args[-1])
+
+            self.assertEqual(self.window._filename.text(), "browser")
+            self.assertEqual(self.window._extension.text(), ".webm")
+            self.assertIn(source.name, self.window._source_details.text())
+            self.assertFalse(self.window._media.isVisible())
+            self.assertEqual(self.window._table.rowCount(), 0)
+            self.window._filename.setText("../outside")
+            self.window._download.click()
+            self.assertIn("invalid characters", self.window._status.text())
+            self.assertEqual(self.window._table.rowCount(), 0)
+            self.window._filename.setText("saved")
+            self.window._speed_limit_enabled.setChecked(True)
+            with patch.object(self.window._queue, "_reserve_bandwidth") as pace:
+                self.window._download.click()
+                self.assertEqual(self.window._table.item(0, 0).text(), "saved.webm")
+                self._wait_until_idle()
+                pace.assert_not_called()
+            self.assertEqual((output / "saved.webm").read_bytes(), original)
+            self.assertEqual(source.read_bytes(), original)
+            self.assertEqual(list(output.iterdir()), [output / "saved.webm"])
+
+    def test_local_import_preserves_source_and_target_on_race_cancel_and_close(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        with TemporaryDirectory() as directory:
+            fixture = Path(directory).resolve()
+            source = fixture / "download.mp4"
+            original = make_video("mp4")
+            source.write_bytes(original)
+            output = fixture / "output"
+            output.mkdir()
+            destination = output / source.name
+            self.window._folder.setText(str(output))
+            self._open_fixture_challenge(fixture)
+            def cancel():
+                self.window._cancel_download.click()
+
+            for row, (on_start, expected) in enumerate((
+                (lambda: destination.write_bytes(b"existing"), "already exists"),
+                (cancel, "Cancelled"),
+                (self.window.close, "Cancelled"),
+            )):
+                with self.subTest(expected=expected):
+                    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")):
+                        self.window._import_file.click()
+                    self._on_worker_start = on_start
+                    self.window._download.click()
+                    self._wait_until_idle()
+                    self.app.processEvents()
+                    self.assertIn(expected, self._row_status(row))
+                    self.assertEqual(source.read_bytes(), original)
+                    if row == 0:
+                        self.assertEqual(destination.read_bytes(), b"existing")
+                        destination.unlink()
+                    self.assertEqual(list(output.iterdir()), [])
+            self.assertFalse(self.window.isVisible())
+
+    def _open_fixture_challenge(self, directory):
+        from PySide6.QtGui import QDesktopServices
+
+        self._configure_worker(directory, {"/": ("text/html", b"")}, responses={
+            "/": ("403 Forbidden", {"cf-mitigated": "challenge"}),
+        })
+        self._inspect_page("https://page.example/", has_media=False)
+        with patch.object(QDesktopServices, "openUrl", return_value=True):
+            self.window._open_browser.click()
+        self.assertTrue(self.window._import_file.isVisible())
+
     def test_find_and_save_video_through_desktop_worker(self):
         video = make_video("mp4")
         with TemporaryDirectory() as directory:

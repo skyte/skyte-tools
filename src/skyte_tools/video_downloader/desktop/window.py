@@ -34,7 +34,9 @@ from PySide6.QtWidgets import (
 
 from skyte_tools.crawler.public_http import MAX_URL_LENGTH
 
-from ..filename import filename_error
+from .. import DownloadError
+from ..engine.local_import import LocalImport
+from ..filename import filename_error, safe_filename_stem
 from ..job_policy import INSPECT_SECONDS, MAX_RATE, MB_BYTES, MIN_RATE
 from .appearance import ProgressDelegate, style_window, update_style
 from .desktop_job import DesktopJob, JobResult, PauseState
@@ -83,6 +85,7 @@ class _SearchActivityBar(QProgressBar):
 @dataclass
 class DownloadRow:
     item: QTableWidgetItem
+    local: bool = False
     finished: bool = False
     saved_parent: Path | None = None
 
@@ -97,6 +100,7 @@ class DownloaderWindow(QWidget):
         self._inspection_stale = False
         self._challenged_url: str | None = None
         self._browser_opened = False
+        self._local_import: LocalImport | None = None
         self._closing = False
         self._rows: dict[int, DownloadRow] = {}
         self._next_row_id = 0
@@ -115,6 +119,7 @@ class DownloaderWindow(QWidget):
         self._inspect = QPushButton("Find videos")
         self._open_browser = QPushButton("Open in &browser")
         self._use_public_link = QPushButton("Use public download &link")
+        self._import_file = QPushButton("&Import downloaded file")
         self._media = QComboBox()
         self._media.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self._media.setMinimumContentsLength(12)
@@ -184,7 +189,7 @@ class DownloaderWindow(QWidget):
         self._queue = DownloadQueue(self._max_parallel.value(), self)
         self._queue.set_speed_limit(self._effective_speed_limit())
         self._queue.changed.connect(self._queue_changed)
-        self._queue.started.connect(lambda row_id: self._set_row(row_id, PauseState.RUNNING.value))
+        self._queue.started.connect(lambda row_id: self._set_row(row_id, self._running_status(row_id)))
         self._queue.cancelling.connect(lambda row_id: self._set_row(row_id, "Cancelling…"))
         self._queue.pause_changed.connect(self._show_download_pause)
         self._queue.progress.connect(self._show_download_progress)
@@ -203,6 +208,7 @@ class DownloaderWindow(QWidget):
         self._inspect.clicked.connect(self._find_videos)
         self._open_browser.clicked.connect(self._open_challenged_page)
         self._use_public_link.clicked.connect(self._inspect_public_link)
+        self._import_file.clicked.connect(self._choose_local_file)
         self._media.currentIndexChanged.connect(self._show_source_details)
         self._filename.returnPressed.connect(self._save_video)
         self._download.clicked.connect(self._save_video)
@@ -219,7 +225,7 @@ class DownloaderWindow(QWidget):
         self._table.itemSelectionChanged.connect(lambda: self._queue_status.hide())
         self._max_parallel.valueChanged.connect(self._set_parallel_limit)
         tab_order = (
-            self._url, self._inspect, self._cancel, self._open_browser, self._use_public_link,
+            self._url, self._inspect, self._cancel, self._open_browser, self._use_public_link, self._import_file,
             self._media, self._filename, self._folder, self._browse,
             self._download, self._settings_button, self._appearance, self._speed_limit_enabled, self._speed_limit,
             self._max_parallel, self._table, self._open_folder, self._pause_download, self._cancel_download,
@@ -292,7 +298,8 @@ class DownloaderWindow(QWidget):
         options.setContentsMargins(0, 0, 0, 0)
         options.setSpacing(16)
         source = QVBoxLayout()
-        source.addWidget(self._field_label("&Video source", self._media))
+        self._source_label = self._field_label("&Video source", self._media)
+        source.addWidget(self._source_label)
         source.addWidget(self._media)
         source.addWidget(self._source_details)
         options.addLayout(source, 1)
@@ -316,6 +323,7 @@ class DownloaderWindow(QWidget):
         self._browser_actions = QHBoxLayout()
         self._browser_actions.addWidget(self._open_browser)
         self._browser_actions.addWidget(self._use_public_link)
+        self._browser_actions.addWidget(self._import_file)
         self._browser_actions.addStretch()
         layout.addLayout(self._browser_actions)
         return card
@@ -403,7 +411,7 @@ class DownloaderWindow(QWidget):
         if self._job is not None:
             self._inspection_stale = True
         self._clear_browser_actions()
-        self._media.clear()
+        self._clear_sources()
         self._set_feedback(self._status, "")
         self._set_busy(self._job is not None)
 
@@ -412,6 +420,12 @@ class DownloaderWindow(QWidget):
         self._browser_opened = False
         self._open_browser.hide()
         self._use_public_link.hide()
+        self._import_file.hide()
+
+    def _clear_sources(self) -> None:
+        self._local_import = None
+        self._media.clear()
+        self._show_source_details(self._media.currentIndex())
 
     @staticmethod
     def _browser_url(url: str) -> QUrl:
@@ -432,6 +446,7 @@ class DownloaderWindow(QWidget):
             return
         self._browser_opened = True
         self._use_public_link.show()
+        self._import_file.show()
         self._set_feedback(self._status, "Complete verification in your browser.")
 
     def _inspect_public_link(self) -> None:
@@ -444,6 +459,36 @@ class DownloaderWindow(QWidget):
                 return
             self._url.setText(url)
             self._find_videos()
+
+    def _choose_local_file(self) -> None:
+        if not self._browser_opened:
+            return
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+        path, _ = QFileDialog.getOpenFileName(self, "Import downloaded file", folder, "Videos (*.mp4 *.webm)")
+        if path and self._browser_opened:
+            self._offer_local_file(path)
+
+    def _offer_local_file(self, path: str) -> bool:
+        if self._closing or self._job is not None:
+            return False
+        try:
+            source = LocalImport.from_path(path)
+            info = source.metadata()
+        except DownloadError as error:
+            self._set_feedback(self._status, str(error), error=True)
+            return False
+        self._media.clear()
+        self._local_import = source
+        self._source_label.setText("Downloaded file")
+        self._source_label.setBuddy(self._filename)
+        self._source_details.setText(f"{source.path.name} · {_format_size(info.st_size)}")
+        self._extension.setText(source.extension)
+        self._filename.setAccessibleDescription(f"File extension {source.extension}")
+        self._filename.setText(safe_filename_stem(source.path.stem) or "Video")
+        self._set_busy(False)
+        self._set_feedback(self._status, "Review the file name and folder, then add the file to downloads.")
+        self._filename.setFocus()
+        return True
 
     def _show_source_details(self, index: int) -> None:
         candidate = self._media.itemData(index) if index >= 0 else None
@@ -470,7 +515,11 @@ class DownloaderWindow(QWidget):
     def _set_busy(self, busy: bool) -> None:
         composing = not busy and not self._closing
         searching = self._job is not None and self._job.command["action"] == "inspect"
-        has_source = composing and self._media.count() > 0
+        has_source = composing and (self._local_import is not None or self._media.count() > 0)
+        self._media.setVisible(self._local_import is None)
+        if self._local_import is None:
+            self._source_label.setText("&Video source")
+            self._source_label.setBuddy(self._media)
         self._search_activity.setVisible(searching and not self._closing)
         self._url.setEnabled(composing)
         self._inspect.setVisible(not searching)
@@ -493,14 +542,15 @@ class DownloaderWindow(QWidget):
             return
         self._clear_browser_actions()
         self._inspection_stale = False
-        self._media.clear()
+        self._clear_sources()
         self._start_job({"action": "inspect", "url": url}, INSPECT_SECONDS + 5, "Looking for videos…")
 
     def _save_video(self) -> None:
         candidate = self._media.currentData()
-        if self._closing or self._job is not None or candidate is None:
+        local = self._local_import
+        if self._closing or self._job is not None or (local is None and candidate is None):
             return
-        extension = candidate["extension"]
+        extension = local.extension if local is not None else candidate["extension"]
         stem = self._filename.text()
         if self._filename.isModified() and stem.lower().endswith(extension):
             stem = stem[:-len(extension)]
@@ -521,7 +571,8 @@ class DownloaderWindow(QWidget):
         except (OSError, RuntimeError):
             self._set_feedback(self._status, "Could not access the download folder. Choose another folder.", error=True)
             return
-        request = DownloadRequest(self._next_row_id, candidate["recipe"], selected, destination)
+        source = local if local is not None else candidate["recipe"]
+        request = DownloadRequest(self._next_row_id, source, selected, destination)
         if not self._queue.enqueue(request):
             self._set_feedback(self._status, "A download already uses that file name. Choose another name.", error=True)
             self._filename.setFocus()
@@ -532,6 +583,9 @@ class DownloaderWindow(QWidget):
         self._set_feedback(self._status, "")
         self._next_row_id += 1
         self._add_download_row(request)
+        if local is not None:
+            self._clear_sources()
+            self._set_busy(False)
 
     def _start_job(self, command: dict, seconds: int, message: str, *, destination: Path | None = None) -> None:
         job = DesktopJob(command, seconds, self, destination=destination)
@@ -578,7 +632,7 @@ class DownloaderWindow(QWidget):
         item = self._table.item(row, 0)
         item.setData(Qt.ItemDataRole.UserRole, request.row_id)
         item.setToolTip(f"<qt>{escape(request.destination.name)}</qt>")
-        self._rows[request.row_id] = DownloadRow(item)
+        self._rows[request.row_id] = DownloadRow(item, local=isinstance(request.source, LocalImport))
         self._download_list.setCurrentWidget(self._table)
         self._table.selectRow(row)
         self._table.scrollToItem(item)
@@ -644,6 +698,9 @@ class DownloaderWindow(QWidget):
         self._set_row(row_id, state.value, progress.text(), fraction=progress.data(Qt.ItemDataRole.UserRole))
         self._queue_changed()
 
+    def _running_status(self, row_id: int) -> str:
+        return "Copying…" if self._rows[row_id].local else PauseState.RUNNING.value
+
     def _show_download_progress(self, row_id: int, progress: dict) -> None:
         state = self._queue.pause_state(row_id) or PauseState.RUNNING
         if progress.get("resolving"):
@@ -652,7 +709,8 @@ class DownloaderWindow(QWidget):
             return
         try:
             if progress["processing"]:
-                self._set_row(row_id, "Preparing the video…")
+                status = "Validating the video…" if self._rows[row_id].local else "Preparing the video…"
+                self._set_row(row_id, status)
                 self._queue_changed()
                 return
             amount = _format_size(progress["received"])
@@ -674,7 +732,7 @@ class DownloaderWindow(QWidget):
                 eta = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
         except (KeyError, TypeError, ValueError, OverflowError):
             return
-        self._set_row(row_id, state.value, amount, speed, eta, fraction=fraction)
+        self._set_row(row_id, self._running_status(row_id), amount, speed, eta, fraction=fraction)
 
     def _finish_download(self, request: DownloadRequest, result: JobResult) -> None:
         row = self._rows[request.row_id]

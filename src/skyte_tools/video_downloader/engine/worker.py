@@ -12,6 +12,7 @@ from skyte_tools.crawler import CrawlError
 from .. import DownloadError
 from ..job_policy import INSPECT_SECONDS
 from .discovery import inspect_sources
+from .local_import import LocalImport, import_video
 from .save import save_source
 from .source import Source, validate_url
 from ..media.transfer import Transfer
@@ -36,6 +37,10 @@ def run_worker() -> int:
             url = command["url"]
             validate_url(url)
             result = inspect_sources(url, started + INSPECT_SECONDS, browser=browser)
+        elif command["action"] == "import":
+            source = LocalImport.from_path(command["path"])
+            import_video(source, command["extension"], _staging_path(command), Transfer(report=_report_progress))
+            result = {"downloaded": True}
         elif command["action"] == "download":
             shared_pacing = command.get("shared_pacing", False)
             if type(shared_pacing) is not bool:
@@ -45,9 +50,7 @@ def run_worker() -> int:
                 reserve=_reserve_bandwidth if shared_pacing else None,
             )
             source = Source.from_command(command["source"])
-            stage = Path(command["stage"])
-            if not stage.is_absolute() or stage.name != "media":
-                raise ValueError("Invalid job staging path")
+            stage = _staging_path(command)
             # The desktop supervises inactivity while transport calls retain their I/O timeouts.
             deadline = float("inf")
             save_source(
@@ -70,6 +73,13 @@ def run_worker() -> int:
         result = {"error": "The desktop job could not be started."}
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
     return 0
+
+
+def _staging_path(command: dict) -> Path:
+    stage = Path(command["stage"])
+    if not stage.is_absolute() or stage.name != "media":
+        raise ValueError("Invalid job staging path")
+    return stage
 
 
 def _report_progress(progress: dict) -> None:

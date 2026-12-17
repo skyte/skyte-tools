@@ -8,6 +8,7 @@ from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from ..engine.local_import import LocalImport
 from ..job_policy import DOWNLOAD_IDLE_SECONDS
 from .desktop_job import DesktopJob, JobResult, PauseState
 
@@ -15,7 +16,7 @@ from .desktop_job import DesktopJob, JobResult, PauseState
 @dataclass(frozen=True)
 class DownloadRequest:
     row_id: int
-    source: dict
+    source: dict | LocalImport
     selected_path: Path
     destination: Path
 
@@ -90,12 +91,15 @@ class DownloadQueue(QObject):
             if error:
                 self._finish(request, JobResult(error))
                 continue
-            command = {
-                "action": "download", "source": request.source,
-                "extension": request.destination.suffix.lower(),
-            }
+            extension = request.destination.suffix.lower()
+            if isinstance(request.source, LocalImport):
+                command = {"action": "import", "path": str(request.source.path), "extension": extension}
+                reserve = None
+            else:
+                command = {"action": "download", "source": request.source, "extension": extension}
+                reserve = self._reserve_bandwidth
             job = DesktopJob(
-                command, DOWNLOAD_IDLE_SECONDS, self, destination=request.destination, reserve=self._reserve_bandwidth,
+                command, DOWNLOAD_IDLE_SECONDS, self, destination=request.destination, reserve=reserve,
             )
             self._active[request.row_id] = job
             job.pause_changed.connect(lambda state, row_id=request.row_id: self.pause_changed.emit(row_id, state))
