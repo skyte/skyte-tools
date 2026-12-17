@@ -40,7 +40,9 @@ class RangeUnavailable(CrawlError):
 class HttpStatusError(CrawlError):
     """A public server rejected the resource request."""
 
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, *, mitigation: str | None = None):
+        if mitigation == "challenge":
+            message = f"The site requires Cloudflare browser verification (HTTP {status})."
         super().__init__(message)
         self.status = status
 
@@ -234,9 +236,12 @@ def open_public_url(
                 message = f"The server did not honor the requested byte range (HTTP {response.status})."
                 if response.status == 200:
                     raise RangeUnavailable(message)
-                raise HttpStatusError(response.status, message)
+                raise HttpStatusError(response.status, message, mitigation=response.headers.get("cf-mitigated"))
             if byte_range is None and response.status != 200:
-                raise HttpStatusError(response.status, f"The server returned HTTP {response.status}.")
+                raise HttpStatusError(
+                    response.status, f"The server returned HTTP {response.status}.",
+                    mitigation=response.headers.get("cf-mitigated"),
+                )
             yield target.url, response
             return
         finally:

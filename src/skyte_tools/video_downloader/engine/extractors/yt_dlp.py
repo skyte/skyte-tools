@@ -6,6 +6,7 @@ from hashlib import sha256
 from itertools import islice
 from math import isfinite
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
@@ -15,10 +16,11 @@ from weakref import WeakSet
 import m3u8
 from yt_dlp import YoutubeDL
 from yt_dlp.downloader import DashSegmentsFD, HlsFD, HttpFD, get_suitable_downloader
+from yt_dlp.extractor.generic import GenericIE
 from yt_dlp.globals import plugin_dirs
 from yt_dlp.networking._urllib import HTTPHandler, HTTPCookieProcessor, RedirectHandler, UrllibRH
 from yt_dlp.networking.exceptions import HTTPError, RequestError
-from yt_dlp.utils import YoutubeDLError
+from yt_dlp.utils import ExtractorError, YoutubeDLError
 
 from skyte_tools.crawler.public_http import DestinationBlocked, HttpStatusError, remaining
 
@@ -38,6 +40,9 @@ _CODECS = {
 _LIVE_STATES = {"is_live", "is_upcoming", "post_live"}
 _MIN_HTTP_CHUNK_SIZE = 1024**2
 _MAX_HTTP_CHUNK_SIZE = 16 * 1024**2
+_KVS_SCRIPT = re.compile(
+    r"""<script\b[^>]*?\ssrc\s*=\s*(["'])(?:[^"'<>?\s]*/)?kt_player\.js\?vr=\d+(?:\.\d+)+\1""",
+)
 
 
 @dataclass(frozen=True)
@@ -131,6 +136,26 @@ class _ProtectedUrllibRH(UrllibRH):
         return opener
 
 
+class _KvsGenericIE(GenericIE):
+    @classmethod
+    def ie_key(cls):
+        return GenericIE.ie_key()
+
+    def _extract_embeds(self, url, webpage, *, urlh=None, info_dict=None):
+        info_dict = info_dict or {}
+        # yt-dlp 2026.12.06 recognizes KVS scripts with ?v= but misses ?vr=.
+        if _KVS_SCRIPT.search(webpage):
+            page_url = urlh.url if urlh else url
+            try:
+                video = self._extract_kvs(page_url, webpage, info_dict.get("id") or self._generic_id(page_url))
+            except (AttributeError, ExtractorError, IndexError, KeyError, TypeError, ValueError):
+                pass
+            else:
+                if video["formats"]:
+                    return [video]
+        return super()._extract_embeds(url, webpage, urlh=urlh, info_dict=info_dict)
+
+
 class _ProtectedDL(YoutubeDL):
     def __init__(self, proxy: HttpsProxy, deadline: float, *, pausable: bool = False):
         self._proxy = proxy
@@ -148,6 +173,8 @@ class _ProtectedDL(YoutubeDL):
             "skip_unavailable_fragments": False, "concurrent_fragment_downloads": 1, "continuedl": True,
             "updatetime": False, "buffersize": 64 * 1024, "noresizebuffer": True,
         }, auto_init="no_verbose_header")
+        if GenericIE.ie_key() in self._ies:
+            self.add_info_extractor(_KvsGenericIE())
 
     def close(self):
         # Some extractors only read headers, and native fragment retries retain HTTP errors.
@@ -180,8 +207,11 @@ class _ProtectedDL(YoutubeDL):
             return response
         except HTTPError as error:
             if error.status in (401, 403, 407) or url == self.transfer_url and error.status in (404, 410):
+                mitigation = error.response.headers.get("cf-mitigated")
                 error.response.close()
-                raise HttpStatusError(error.status, f"The video server returned HTTP {error.status}.") from None
+                raise HttpStatusError(
+                    error.status, f"The video server returned HTTP {error.status}.", mitigation=mitigation,
+                ) from None
             self._responses.add(error.response)
             raise
         except RequestError:

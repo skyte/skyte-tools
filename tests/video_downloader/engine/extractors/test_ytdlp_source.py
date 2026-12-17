@@ -1,3 +1,4 @@
+from io import BytesIO
 import json
 from importlib.util import find_spec
 import os
@@ -10,7 +11,8 @@ from unittest.mock import patch
 if not (find_spec("yt_dlp") and find_spec("av") and find_spec("m3u8")):
     raise unittest.SkipTest("The video-downloader extra is required")
 
-from skyte_tools.crawler import DestinationBlocked
+from skyte_tools.crawler import DestinationBlocked, Page
+from skyte_tools.crawler.public_http import HttpStatusError
 from skyte_tools.video_downloader import DownloadError
 from skyte_tools.video_downloader.network.egress import EngineUnavailable, HttpsProxy
 from skyte_tools.video_downloader.engine.discovery import inspect_sources
@@ -19,6 +21,7 @@ from skyte_tools.video_downloader.engine.source import Source
 from skyte_tools.video_downloader.media.transfer import Transfer
 from yt_dlp.extractor.common import InfoExtractor
 
+from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 from tls_fixture import mapped_network, tls_fixture
 from ...media_fixture import make_track, make_video
 
@@ -36,6 +39,8 @@ class FixtureIE(InfoExtractor):
 class ExtractorTests(unittest.TestCase):
     def setUp(self):
         from skyte_tools.video_downloader.engine.extractors.yt_dlp import _ProtectedDL
+
+        self.add_default_info_extractors = _ProtectedDL.add_default_info_extractors
 
         def extractors(engine):
             engine.add_info_extractor(FixtureIE())
@@ -103,6 +108,61 @@ class ExtractorTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self._save(Source.from_command(rows[0]["recipe"]))
         self.assertEqual(self.stage.read_bytes(), self.video)
+
+    def test_generic_engine_finds_kvs_vr_renditions_and_saves_the_selection(self):
+        from skyte_tools.video_downloader.engine.extractors.yt_dlp import _ProtectedDL
+        from yt_dlp import YoutubeDL
+        from yt_dlp.networking import Response
+
+        markup = b"""
+            <title>Fixture clip</title>
+            <script src="https://video.fixture/player/kt_player.js?vr=11.2.2"></script>
+            <script>
+                var flashvars = {
+                    video_id: '123', license_code: 'fixture',
+                    preview_url: '/poster.jpg',
+                    video_url: 'https://media.fixture/get_file/1/clip-720p.mp4/?token=sample',
+                    video_url_text: '720p',
+                    video_alt_url: 'https://media.fixture/get_file/1/clip-1080p.mp4/?token=sample',
+                    video_alt_url_text: '1080p'
+                };
+            </script>
+        """
+        media_url = MEDIA + "/get_file/1/clip-1080p.mp4/?token=sample"
+
+        def serve(request):
+            if request.url == PAGE:
+                return Response(BytesIO(markup), PAGE, {"Content-Type": "text/html"})
+            self.assertEqual(request.url, media_url)
+            self.assertEqual(request.headers.get("Referer"), PAGE)
+            return Response(BytesIO(self.video), media_url, {
+                "Content-Type": "video/mp4", "Content-Length": str(len(self.video)),
+            })
+
+        self.deadline = monotonic() + 10
+        with (
+            patch("skyte_tools.video_downloader.engine.discovery.read_page", return_value=Page(PAGE, "", "", ())),
+            patch.object(_ProtectedDL, "add_default_info_extractors", self.add_default_info_extractors),
+            patch.object(YoutubeDL, "urlopen", side_effect=serve),
+        ):
+            rows = inspect_sources(PAGE, self.deadline)["media"]
+            self.assertEqual([row["name"] for row in rows], ["Fixture clip (1080p)", "Fixture clip (720p)"])
+            self._save(Source.from_command(rows[0]["recipe"]))
+        self.assertEqual(self.stage.read_bytes(), self.video)
+
+    def test_page_challenge_reports_blocked_access_without_launching_fallbacks(self):
+        transport = FixtureSocket(response_bytes({"cf-mitigated": "challenge"}, status="403 Forbidden"))
+        with (
+            patch("socket.getaddrinfo", return_value=[resolved_ipv4("93.184.216.34", 443)]),
+            patch("socket.create_connection", return_value=transport),
+            patch("ssl.SSLContext") as tls,
+            patch.object(HttpsProxy, "__enter__") as fallback,
+            self.assertRaisesRegex(HttpStatusError, "Cloudflare.*HTTP 403") as error,
+        ):
+            tls.return_value.wrap_socket.return_value = transport
+            inspect_sources(PAGE, monotonic() + 10, browser=True)
+        self.assertEqual(error.exception.status, 403)
+        fallback.assert_not_called()
 
     def test_rendition_above_the_old_limit_remains_selectable(self):
         size = 12 * 1024**3
