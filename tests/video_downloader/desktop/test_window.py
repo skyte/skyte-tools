@@ -23,7 +23,7 @@ class WindowTests(unittest.TestCase):
         from skyte_tools.video_downloader.desktop.appearance import DownloaderStyle
 
         with patch.dict(os.environ, {"QT_QPA_PLATFORM": os.environ.get("QT_QPA_PLATFORM", "offscreen")}):
-            cls.app = QApplication([])
+            cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyle(DownloaderStyle())
 
     def setUp(self):
@@ -250,6 +250,66 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
         with patch.object(QDesktopServices, "openUrl", return_value=True):
             self.window._open_browser.click()
         self.assertTrue(self.window._import_file.isVisible())
+
+    @unittest.skipUnless(WINDOWS_BROWSER, "Windows x64 desktop is required")
+    def test_browser_offer_requires_confirmation_and_pairing_follows_the_page(self):
+        from PySide6.QtCore import QProcess
+        from PySide6.QtGui import QGuiApplication
+        from skyte_tools.video_downloader.desktop.native_messaging import encode_frame
+
+        from .test_native_messaging import HOST_COMMAND
+
+        with TemporaryDirectory() as directory:
+            fixture = Path(directory).resolve()
+            source = fixture / "selected.mp4"
+            original = make_video("mp4")
+            source.write_bytes(original)
+            output = fixture / "output"
+            output.mkdir()
+            self.window._folder.setText(str(output))
+            self._open_fixture_challenge(fixture)
+
+            def deliver(code):
+                host = QProcess()
+                host.start(HOST_COMMAND[0], HOST_COMMAND[1:])
+                try:
+                    self.assertTrue(host.waitForStarted(3_000))
+                    host.write(encode_frame({"version": 1, "code": code, "path": str(source)}))
+                    host.closeWriteChannel()
+                    self._wait_for(lambda: host.state() == QProcess.ProcessState.NotRunning, "native host reply")
+                    self.assertEqual(bytes(host.readAllStandardError()), b"")
+                    return bytes(host.readAllStandardOutput())
+                finally:
+                    if host.state() != QProcess.ProcessState.NotRunning:
+                        host.kill()
+                        host.waitForFinished(3_000)
+
+            with patch.object(QGuiApplication, "clipboard") as clipboard:
+                self.window._pair_browser.click()
+                retired_code = self.window._handoff.code
+                clipboard.assert_not_called()
+                self.window._copy_pairing.click()
+                clipboard.return_value.setText.assert_called_once_with(retired_code)
+                self.window._url.setText("https://other.example/")
+                self.assertEqual(deliver(retired_code), encode_frame({"status": "unavailable"}))
+                self._open_fixture_challenge(fixture)
+                self.window._pair_browser.click()
+                code = self.window._handoff.code
+                with patch("skyte_tools.video_downloader.engine.local_import._open_source") as open_source:
+                    self.assertEqual(deliver(code), encode_frame({"status": "received"}))
+                    open_source.assert_not_called()
+                self.assertEqual(self.window._table.rowCount(), 0)
+                self.assertFalse((output / source.name).exists())
+                self.assertEqual(self.window._filename.text(), "selected")
+                self.assertEqual(deliver(code), encode_frame({"status": "unavailable"}))
+                self.window._download.click()
+                self._wait_until_idle()
+                self.assertEqual((output / source.name).read_bytes(), original)
+                self.assertEqual(source.read_bytes(), original)
+                self.window._pair_browser.click()
+                code = self.window._handoff.code
+                self.window.close()
+                self.assertEqual(deliver(code), encode_frame({"status": "unavailable"}))
 
     def test_find_and_save_video_through_desktop_worker(self):
         video = make_video("mp4")

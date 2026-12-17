@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Skyte Browser Handoff</title>
+    <style>
+        :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+        body { box-sizing: border-box; width: 340px; margin: 0; padding: 16px; }
+        label { display: block; margin: 10px 0 4px; }
+        input, select { box-sizing: border-box; width: 100%; }
+        button, input, select { font: inherit; padding: 5px 8px; }
+        #send { margin-top: 12px; }
+        #status { margin: 12px 0 0; }
+    </style>
+    <script type="module" src="popup.js"></script>
+</head>
+<body>
+    <button id="choose" type="button">Choose a download</button>
+    <form id="selection" hidden>
+        <label for="code">Skyte pairing code</label>
+        <input id="code" required maxlength="32" pattern="[a-f0-9]{32}" autocomplete="off" spellcheck="false">
+        <label for="file">Browser download</label>
+        <select id="file" required></select>
+        <button id="send" type="submit">Send to Skyte when finished</button>
+    </form>
+    <button id="retry" type="button" hidden>Retry selected download</button>
+    <button id="cancel" type="button" hidden>Cancel selection</button>
+    <p id="status" role="status" hidden></p>
+</body>
+</html>

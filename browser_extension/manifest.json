@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Skyte Browser Handoff",
+  "version": "1.0.0",
+  "description": "Offer a finished browser download to Skyte Video Downloader.",
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["nativeMessaging", "storage", "alarms"],
+  "optional_permissions": ["downloads"]
+}

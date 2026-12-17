@@ -3,13 +3,19 @@
 import sys
 
 from .. import __version__
+from .job_policy import WINDOWS_BROWSER
 
 
 def main() -> int:
-    if sys.argv[1:] == ["--worker"]:
+    arguments = sys.argv[1:]
+    if arguments == ["--worker"]:
         from .engine.worker import run_worker
 
         return run_worker()
+    if WINDOWS_BROWSER and any(arg.startswith(("chrome-extension:", "--parent-window")) for arg in arguments):
+        from .desktop.native_messaging import run_native_host
+
+        return run_native_host(arguments)
     try:
         from PySide6.QtWidgets import QApplication
     except ModuleNotFoundError as error:

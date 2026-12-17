@@ -37,8 +37,9 @@ from skyte_tools.crawler.public_http import MAX_URL_LENGTH
 from .. import DownloadError
 from ..engine.local_import import LocalImport
 from ..filename import filename_error, safe_filename_stem
-from ..job_policy import INSPECT_SECONDS, MAX_RATE, MB_BYTES, MIN_RATE
+from ..job_policy import INSPECT_SECONDS, MAX_RATE, MB_BYTES, MIN_RATE, WINDOWS_BROWSER
 from .appearance import ProgressDelegate, style_window, update_style
+from .browser_handoff import BrowserHandoff
 from .desktop_job import DesktopJob, JobResult, PauseState
 from .queue import DownloadQueue, DownloadRequest
 
@@ -101,6 +102,7 @@ class DownloaderWindow(QWidget):
         self._challenged_url: str | None = None
         self._browser_opened = False
         self._local_import: LocalImport | None = None
+        self._handoff = BrowserHandoff(self._offer_browser_file, self) if WINDOWS_BROWSER else None
         self._closing = False
         self._rows: dict[int, DownloadRow] = {}
         self._next_row_id = 0
@@ -120,6 +122,10 @@ class DownloaderWindow(QWidget):
         self._open_browser = QPushButton("Open in &browser")
         self._use_public_link = QPushButton("Use public download &link")
         self._import_file = QPushButton("&Import downloaded file")
+        self._pair_browser = QPushButton("&Pair browser extension")
+        self._copy_pairing = QPushButton("&Copy pairing code")
+        self._cancel_pairing = QPushButton("Cancel pairin&g")
+        self._update_pairing_actions()
         self._media = QComboBox()
         self._media.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self._media.setMinimumContentsLength(12)
@@ -209,6 +215,11 @@ class DownloaderWindow(QWidget):
         self._open_browser.clicked.connect(self._open_challenged_page)
         self._use_public_link.clicked.connect(self._inspect_public_link)
         self._import_file.clicked.connect(self._choose_local_file)
+        self._pair_browser.clicked.connect(self._pair_browser_extension)
+        self._copy_pairing.clicked.connect(self._copy_pairing_code)
+        self._cancel_pairing.clicked.connect(self._cancel_browser_pairing)
+        if self._handoff is not None:
+            self._handoff.invitation_closed.connect(self._update_pairing_actions)
         self._media.currentIndexChanged.connect(self._show_source_details)
         self._filename.returnPressed.connect(self._save_video)
         self._download.clicked.connect(self._save_video)
@@ -226,6 +237,7 @@ class DownloaderWindow(QWidget):
         self._max_parallel.valueChanged.connect(self._set_parallel_limit)
         tab_order = (
             self._url, self._inspect, self._cancel, self._open_browser, self._use_public_link, self._import_file,
+            self._pair_browser, self._copy_pairing, self._cancel_pairing,
             self._media, self._filename, self._folder, self._browse,
             self._download, self._settings_button, self._appearance, self._speed_limit_enabled, self._speed_limit,
             self._max_parallel, self._table, self._open_folder, self._pause_download, self._cancel_download,
@@ -326,6 +338,12 @@ class DownloaderWindow(QWidget):
         self._browser_actions.addWidget(self._import_file)
         self._browser_actions.addStretch()
         layout.addLayout(self._browser_actions)
+        pairing = QHBoxLayout()
+        pairing.addWidget(self._pair_browser)
+        pairing.addWidget(self._copy_pairing)
+        pairing.addWidget(self._cancel_pairing)
+        pairing.addStretch()
+        layout.addLayout(pairing)
         return card
 
     def _build_downloads_card(self) -> QFrame:
@@ -421,6 +439,9 @@ class DownloaderWindow(QWidget):
         self._open_browser.hide()
         self._use_public_link.hide()
         self._import_file.hide()
+        if self._handoff is not None:
+            self._handoff.close()
+        self._update_pairing_actions()
 
     def _clear_sources(self) -> None:
         self._local_import = None
@@ -447,6 +468,7 @@ class DownloaderWindow(QWidget):
         self._browser_opened = True
         self._use_public_link.show()
         self._import_file.show()
+        self._update_pairing_actions()
         self._set_feedback(self._status, "Complete verification in your browser.")
 
     def _inspect_public_link(self) -> None:
@@ -466,22 +488,54 @@ class DownloaderWindow(QWidget):
         folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
         path, _ = QFileDialog.getOpenFileName(self, "Import downloaded file", folder, "Videos (*.mp4 *.webm)")
         if path and self._browser_opened:
-            self._offer_local_file(path)
+            try:
+                source = LocalImport.from_path(path)
+                size = source.metadata().st_size
+            except DownloadError as error:
+                self._set_feedback(self._status, str(error), error=True)
+            else:
+                self._offer_local_file(source, size)
 
-    def _offer_local_file(self, path: str) -> bool:
-        if self._closing or self._job is not None:
+    def _update_pairing_actions(self) -> None:
+        available = self._browser_opened and self._handoff is not None
+        paired = available and self._handoff.code is not None
+        self._pair_browser.setVisible(available and not paired)
+        self._copy_pairing.setVisible(paired)
+        self._cancel_pairing.setVisible(paired)
+
+    def _pair_browser_extension(self) -> None:
+        if not self._browser_opened or self._handoff is None:
+            return
+        if not self._handoff.start():
+            self._set_feedback(self._status, "Could not start browser pairing.", error=True)
+            return
+        self._update_pairing_actions()
+        self._set_feedback(self._status, "Copy the pairing code into the Skyte browser extension.")
+        self._copy_pairing.setFocus()
+
+    def _copy_pairing_code(self) -> None:
+        if self._handoff is not None and (code := self._handoff.code) is not None:
+            QGuiApplication.clipboard().setText(code)
+            self._set_feedback(self._status, "Pairing code copied. Choose your download in the browser extension.")
+
+    def _cancel_browser_pairing(self) -> None:
+        if self._handoff is not None:
+            self._handoff.close()
+            self._set_feedback(self._status, "Browser pairing cancelled.")
+
+    def _offer_browser_file(self, source: LocalImport, size: int) -> bool:
+        if self._local_import is not None:
             return False
-        try:
-            source = LocalImport.from_path(path)
-            info = source.metadata()
-        except DownloadError as error:
-            self._set_feedback(self._status, str(error), error=True)
+        return self._offer_local_file(source, size)
+
+    def _offer_local_file(self, source: LocalImport, size: int) -> bool:
+        if self._closing or self._job is not None or not self._browser_opened:
             return False
         self._media.clear()
         self._local_import = source
         self._source_label.setText("Downloaded file")
         self._source_label.setBuddy(self._filename)
-        self._source_details.setText(f"{source.path.name} · {_format_size(info.st_size)}")
+        self._source_details.setText(f"{source.path.name} · {_format_size(size)}")
         self._extension.setText(source.extension)
         self._filename.setAccessibleDescription(f"File extension {source.extension}")
         self._filename.setText(safe_filename_stem(source.path.stem) or "Video")
